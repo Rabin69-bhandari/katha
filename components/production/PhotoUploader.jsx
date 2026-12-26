@@ -98,56 +98,110 @@ export default function PhotoUploader() {
     setDownloadError("");
   }
 
-  async function handleDownload() {
-    setError("");
-    setDownloadError("");
+  
+async function handleDownload() {
+  setError("");
+  setDownloadError("");
 
-    if (selectedCount !== 4) {
-      setError("Please upload all four photos before downloading.");
-      return;
+  if (selectedCount !== 4) {
+    setError("Please upload all four photos before downloading.");
+    return;
+  }
+
+  try {
+    setIsGenerating(true);
+
+    // 1. Ask backend to prepare four secure uploads
+    const prepareResponse = await fetch("/api/production/upload", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        contentTypes: photos.map((photo) => photo.file.type),
+      }),
+    });
+
+    const prepareResult = await prepareResponse.json();
+
+    if (!prepareResponse.ok) {
+      throw new Error(
+        prepareResult.error || "Unable to prepare photo uploads."
+      );
     }
 
-    try {
-      setIsGenerating(true);
+    // 2. Upload original photos directly to Supabase Storage
+    const { createClient } = await import("@/lib/supabase/client");
+    const supabase = createClient();
 
-      const formData = new FormData();
+    const photoPaths = [];
 
-      photos.forEach((photo, index) => {
-        formData.append(`photo${index + 1}`, photo.file);
-      });
+    for (let index = 0; index < 4; index++) {
+      const photo = photos[index];
+      const upload = prepareResult.uploads[index];
 
-      const response = await fetch("/api/production/generate", {
-        method: "POST",
-        body: formData,
-      });
+      const { data, error } = await supabase.storage
+        .from("katha-production")
+        .uploadToSignedUrl(
+          upload.path,
+          upload.token,
+          photo.file
+        );
 
-      if (!response.ok) {
-        const result = await response.json();
-        throw new Error(result.error || "Failed to generate print sheet.");
+      if (error) {
+        throw new Error(
+          `Photo ${index + 1} upload failed: ${error.message}`
+        );
       }
 
-      const blob = await response.blob();
-
-      const downloadUrl = URL.createObjectURL(blob);
-
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.download = "production-sheet.jpg";
-
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-
-      URL.revokeObjectURL(downloadUrl);
-    } catch (err) {
-      console.error(err);
-      setDownloadError(
-        err.message || "Something went wrong while generating the JPEG."
-      );
-    } finally {
-      setIsGenerating(false);
+      photoPaths.push(data.path);
     }
+
+    // 3. Generate print sheet using uploaded photo paths
+    const response = await fetch("/api/production/generate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jobId: prepareResult.jobId,
+        photoPaths,
+      }),
+    });
+
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+
+      throw new Error(
+        result.error || "Failed to generate print sheet."
+      );
+    }
+
+    // 4. Download generated JPEG
+    const blob = await response.blob();
+    const downloadUrl = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = "production-sheet.jpg";
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+
+  } catch (err) {
+    console.error(err);
+
+    setDownloadError(
+      err.message || "Something went wrong while generating the JPEG."
+    );
+  } finally {
+    setIsGenerating(false);
   }
+}
+
 
   return (
     <div className="space-y-8">

@@ -1,3 +1,4 @@
+
 import sharp from "sharp";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +9,8 @@ import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 
 export const runtime = "nodejs";
 
+const BUCKET = "katha-production";
+
 const SHEET_WIDTH = 1200;
 const SHEET_HEIGHT = 1800;
 
@@ -15,11 +18,7 @@ const SCALE = SHEET_WIDTH / 360;
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
-const ACCEPTED_TYPES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-];
+const ACCEPTED_FORMATS = ["jpeg", "png", "webp"];
 
 const px = (value) => Math.round(value * SCALE);
 
@@ -82,6 +81,9 @@ const KATHA2_RECTANGLE = {
 };
 
 export async function POST(request) {
+  let jobId = null;
+  let adminSupabase = null;
+
   try {
     // =========================================
     // 1. VERIFY ADMIN AUTHENTICATION
@@ -110,7 +112,14 @@ export async function POST(request) {
     // 2. INITIALIZE SUPABASE ADMIN CLIENT
     // =========================================
 
-    const adminSupabase = createSupabaseClient(
+    if (
+      !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      !process.env.SUPABASE_SECRET_KEY
+    ) {
+      throw new Error("Supabase server configuration is missing.");
+    }
+
+    adminSupabase = createSupabaseClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL,
       process.env.SUPABASE_SECRET_KEY,
       {
@@ -122,60 +131,130 @@ export async function POST(request) {
     );
 
     // =========================================
-    // 3. VALIDATE UPLOADED PHOTOS
+    // 3. RECEIVE JOB ID AND PHOTO PATHS
     // =========================================
 
-    const formData = await request.formData();
+    const body = await request.json();
 
-    const files = [1, 2, 3, 4].map((number) =>
-      formData.get(`photo${number}`)
-    );
+    jobId = body.jobId;
+    const requestedPaths = body.photoPaths;
 
-    for (const file of files) {
-      if (!file || typeof file.arrayBuffer !== "function") {
-        return Response.json(
-          { error: "Please upload all four photos." },
-          { status: 400 }
-        );
-      }
-
-      if (!ACCEPTED_TYPES.includes(file.type)) {
-        return Response.json(
-          {
-            error: "Only JPG, PNG and WebP images are supported.",
-          },
-          { status: 400 }
-        );
-      }
-
-      if (file.size > MAX_FILE_SIZE) {
-        return Response.json(
-          {
-            error: "Each photo must be smaller than 10 MB.",
-          },
-          { status: 400 }
-        );
-      }
+    if (
+      typeof jobId !== "string" ||
+      !Array.isArray(requestedPaths) ||
+      requestedPaths.length !== 4 ||
+      !requestedPaths.every((item) => typeof item === "string")
+    ) {
+      return Response.json(
+        { error: "Invalid production job or photo paths." },
+        { status: 400 }
+      );
     }
 
     // =========================================
-    // 4. GENERATE ACTIVATION CODE
+    // 4. GET AUTHORITATIVE PHOTO PATHS FROM DB
+    // =========================================
+
+    const { data: job, error: jobError } = await adminSupabase
+      .from("production_jobs")
+      .select(
+        "id, photo_1_path, photo_2_path, photo_3_path, photo_4_path, status"
+      )
+      .eq("id", jobId)
+      .single();
+
+    if (jobError || !job) {
+      console.error("Production job lookup error:", jobError);
+
+      return Response.json(
+        { error: "Production job not found." },
+        { status: 404 }
+      );
+    }
+
+    if (job.status !== "uploaded") {
+      return Response.json(
+        { error: "This production job has already been processed or is unavailable." },
+        { status: 409 }
+      );
+    }
+
+    const photoPaths = [
+      job.photo_1_path,
+      job.photo_2_path,
+      job.photo_3_path,
+      job.photo_4_path,
+    ];
+
+    // Make sure the paths sent by the browser match the job.
+    if (
+      photoPaths.some((path) => !path.startsWith(`temporary/${jobId}/`)) ||
+      JSON.stringify(requestedPaths) !== JSON.stringify(photoPaths)
+    ) {
+      return Response.json(
+        { error: "Photo paths do not match this production job." },
+        { status: 400 }
+      );
+    }
+
+    await adminSupabase
+      .from("production_jobs")
+      .update({ status: "processing" })
+      .eq("id", jobId);
+
+    // =========================================
+    // 5. DOWNLOAD PHOTOS FROM PRIVATE STORAGE
+    // =========================================
+
+    const photoBuffers = await Promise.all(
+      photoPaths.map(async (photoPath, index) => {
+        const { data: file, error: downloadError } =
+          await adminSupabase.storage
+            .from(BUCKET)
+            .download(photoPath);
+
+        if (downloadError || !file) {
+          throw new Error(
+            `Could not download photo ${index + 1}: ${
+              downloadError?.message || "File not found."
+            }`
+          );
+        }
+
+        const buffer = Buffer.from(await file.arrayBuffer());
+
+        if (buffer.length > MAX_FILE_SIZE) {
+          throw new Error(
+            `Photo ${index + 1} exceeds the 10 MB limit.`
+          );
+        }
+
+        const metadata = await sharp(buffer).metadata();
+
+        if (!ACCEPTED_FORMATS.includes(metadata.format)) {
+          throw new Error(
+            `Photo ${index + 1} has an unsupported image format.`
+          );
+        }
+
+        return buffer;
+      })
+    );
+
+    // =========================================
+    // 6. GENERATE ACTIVATION CODE
     // =========================================
 
     const activationCode = generateActivationCode();
 
     // =========================================
-    // 5. PROCESS CUSTOMER PHOTOS
+    // 7. PROCESS CUSTOMER PHOTOS WITH SHARP
     // =========================================
 
     const photoLayers = [];
 
-    for (let index = 0; index < files.length; index++) {
-      const inputBuffer = Buffer.from(
-        await files[index].arrayBuffer()
-      );
-
-      const processedBuffer = await sharp(inputBuffer)
+    for (let index = 0; index < photoBuffers.length; index++) {
+      const processedBuffer = await sharp(photoBuffers[index])
         .rotate()
         .resize(
           PHOTO_WIDTH - BORDER_WIDTH * 2,
@@ -196,7 +275,7 @@ export async function POST(request) {
     }
 
     // =========================================
-    // 6. LOAD KATHA CARDS
+    // 8. LOAD AND PROCESS KATHA CARDS
     // =========================================
 
     const cardLayers = await Promise.all(
@@ -232,7 +311,7 @@ export async function POST(request) {
     );
 
     // =========================================
-    // 7. DRAW ACTIVATION CODE AND BORDERS
+    // 9. DRAW ACTIVATION CODE AND BORDERS
     // =========================================
 
     const borderSvg = `
@@ -287,7 +366,7 @@ export async function POST(request) {
     `;
 
     // =========================================
-    // 8. GENERATE FINAL 4R JPEG
+    // 10. GENERATE FINAL 4R JPEG
     // =========================================
 
     const jpegBuffer = await sharp({
@@ -315,7 +394,7 @@ export async function POST(request) {
       .toBuffer();
 
     // =========================================
-    // 9. SAVE ACTIVATION CODE IN SUPABASE
+    // 11. SAVE ACTIVATION CODE IN DATABASE
     // =========================================
 
     const { error: insertError } = await adminSupabase
@@ -325,22 +404,28 @@ export async function POST(request) {
       });
 
     if (insertError) {
-      console.error(
-        "Activation code database error:",
-        insertError
-      );
+      console.error("Activation code database error:", insertError);
 
-      return Response.json(
-        {
-          error:
-            "Could not save activation code. Please try again.",
-        },
-        { status: 500 }
+      throw new Error(
+        "Could not save activation code. Please try again."
       );
     }
 
     // =========================================
-    // 10. RETURN JPEG
+    // 12. MARK PRODUCTION JOB COMPLETED
+    // =========================================
+
+    const { error: updateError } = await adminSupabase
+      .from("production_jobs")
+      .update({ status: "completed" })
+      .eq("id", jobId);
+
+    if (updateError) {
+      console.error("Production job update error:", updateError);
+    }
+
+    // =========================================
+    // 13. RETURN JPEG TO BROWSER
     // =========================================
 
     return new Response(jpegBuffer, {
@@ -357,9 +442,17 @@ export async function POST(request) {
   } catch (error) {
     console.error("Print sheet generation error:", error);
 
+    // Mark the job as failed if generation did not finish.
+    if (adminSupabase && jobId) {
+      await adminSupabase
+        .from("production_jobs")
+        .update({ status: "failed" })
+        .eq("id", jobId);
+    }
+
     return Response.json(
       {
-        error:
+        error: error.message ||
           "Could not generate the print sheet. Please try again.",
       },
       { status: 500 }
