@@ -1,4 +1,4 @@
-
+import { Geist, Geist_Mono } from "next/font/google";
 import sharp from "sharp";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -353,7 +353,7 @@ export async function POST(request) {
           x="${KATHA2_RECTANGLE.x + KATHA2_RECTANGLE.width / 2}"
           y="${KATHA2_RECTANGLE.y + KATHA2_RECTANGLE.height / 2}"
           font-size="${px(8)}"
-          font-family="Geist"
+          font-family="${Geist}"
           font-weight="bold"
           fill="#ffffff"
           text-anchor="middle"
