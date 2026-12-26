@@ -1,0 +1,450 @@
+"use client";
+
+import { useState, useEffect, useRef } from "react";
+import Image from "next/image";
+import {
+  ImagePlus,
+  X,
+  CheckCircle2,
+  Printer,
+  QrCode,
+  Scissors,
+  Download,
+  Loader2,
+} from "lucide-react";
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+
+const ACCEPTED_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+];
+
+const positions = [
+  { left: "10%", top: "3%" },
+  { left: "40%", top: "3%" },
+  { left: "10%", top: "25%" },
+  { left: "40%", top: "25%" },
+];
+
+export default function PhotoUploader() {
+  const [photos, setPhotos] = useState([null, null, null, null]);
+  const [error, setError] = useState("");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
+
+  const selectedCount = photos.filter(Boolean).length;
+
+  // Clean up preview URLs when the component unmounts.
+  useEffect(() => {
+    return () => {
+      photosRef.current.forEach((photo) => {
+        if (photo?.preview) {
+          URL.revokeObjectURL(photo.preview);
+        }
+      });
+    };
+  }, []);
+
+  function handlePhotoChange(index, file) {
+    setError("");
+    setDownloadError("");
+
+    if (!file) return;
+
+    if (!ACCEPTED_TYPES.includes(file.type)) {
+      setError("Please upload JPG, PNG or WebP images.");
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      setError("Each photo must be smaller than 10 MB.");
+      return;
+    }
+
+    const preview = URL.createObjectURL(file);
+
+    setPhotos((currentPhotos) => {
+      const updatedPhotos = [...currentPhotos];
+
+      if (updatedPhotos[index]?.preview) {
+        URL.revokeObjectURL(updatedPhotos[index].preview);
+      }
+
+      updatedPhotos[index] = { file, preview };
+
+      return updatedPhotos;
+    });
+  }
+
+  function removePhoto(index) {
+    setPhotos((currentPhotos) => {
+      const updatedPhotos = [...currentPhotos];
+
+      if (updatedPhotos[index]?.preview) {
+        URL.revokeObjectURL(updatedPhotos[index].preview);
+      }
+
+      updatedPhotos[index] = null;
+
+      return updatedPhotos;
+    });
+
+    setError("");
+    setDownloadError("");
+  }
+
+  async function handleDownload() {
+    setError("");
+    setDownloadError("");
+
+    if (selectedCount !== 4) {
+      setError("Please upload all four photos before downloading.");
+      return;
+    }
+
+    try {
+      setIsGenerating(true);
+
+      const formData = new FormData();
+
+      photos.forEach((photo, index) => {
+        formData.append(`photo${index + 1}`, photo.file);
+      });
+
+      const response = await fetch("/api/production/generate", {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.error || "Failed to generate print sheet.");
+      }
+
+      const blob = await response.blob();
+
+      const downloadUrl = URL.createObjectURL(blob);
+
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = "production-sheet.jpg";
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      console.error(err);
+      setDownloadError(
+        err.message || "Something went wrong while generating the JPEG."
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
+  return (
+    <div className="space-y-8">
+
+      {/* Photo Upload */}
+      <div className="space-y-5">
+
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">
+              Customer Photos
+            </h2>
+
+            <p className="mt-1 text-sm text-gray-500">
+              Upload four photos for this keychain.
+            </p>
+          </div>
+
+          <span className="rounded-full bg-gray-100 px-3 py-1.5 text-sm font-medium text-gray-700">
+            {selectedCount}/4 uploaded
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          {photos.map((photo, index) => (
+            <div key={index} className="space-y-2">
+
+              <div className="relative">
+                <label
+                  htmlFor={`photo-${index}`}
+                  className={`relative flex aspect-[2/3] cursor-pointer items-center justify-center overflow-hidden rounded-xl border-2 border-dashed transition ${
+                    photo
+                      ? "border-gray-200 bg-gray-50"
+                      : "border-gray-300 bg-gray-50 hover:border-gray-500 hover:bg-gray-100"
+                  }`}
+                >
+                  {photo ? (
+                    <img
+                      src={photo.preview}
+                      alt={`Customer photo ${index + 1}`}
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-3 p-3 text-center">
+                      <ImagePlus size={30} className="text-gray-400" />
+
+                      <div>
+                        <p className="text-sm font-medium text-gray-700">
+                          Upload Photo
+                        </p>
+
+                        <p className="mt-1 text-xs text-gray-400">
+                          JPG, PNG, WebP
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </label>
+
+                <input
+                  id={`photo-${index}`}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(event) => {
+                    handlePhotoChange(index, event.target.files?.[0]);
+                    event.target.value = "";
+                  }}
+                />
+
+                {photo && (
+                  <>
+                    <div className="absolute left-2 top-2 rounded-full bg-white p-1 shadow">
+                      <CheckCircle2
+                        size={18}
+                        className="text-green-600"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => removePhoto(index)}
+                      className="absolute right-2 top-2 rounded-full bg-white p-2 shadow transition hover:bg-red-50"
+                      aria-label={`Remove photo ${index + 1}`}
+                    >
+                      <X size={16} className="text-red-500" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <p className="text-center text-sm font-medium text-gray-700">
+                Photo {index + 1}
+              </p>
+
+              {photo && (
+                <p className="truncate text-center text-xs text-gray-400">
+                  {photo.file.name}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {error && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
+            {error}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between rounded-lg bg-gray-50 p-4">
+          <div>
+            <p className="text-sm font-medium text-gray-800">
+              {selectedCount === 4
+                ? "All photos uploaded!"
+                : "Photos required"}
+            </p>
+
+            <p className="mt-1 text-xs text-gray-500">
+              {selectedCount} of 4 photos selected.
+              Maximum 10 MB per photo.
+            </p>
+          </div>
+
+          <span className="text-sm font-semibold text-gray-700">
+            {selectedCount}/4
+          </span>
+        </div>
+      </div>
+
+      {/* 4R Sheet Preview */}
+      <div className="border-t border-gray-200 pt-7">
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900">
+              Print Sheet Preview
+            </h2>
+
+            <p className="mt-1 text-sm text-gray-500">
+              Arrange customer photos and activation card on a 4R sheet.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 text-sm text-gray-500">
+            <Printer size={17} />
+            4R · 4 × 6 inches
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-col items-center rounded-xl bg-gray-50 p-5">
+
+          {/* Sheet Preview */}
+          <div
+            className="relative w-full max-w-[360px] overflow-hidden border border-gray-300 bg-white shadow-md"
+            style={{ aspectRatio: "2 / 3" }}
+          >
+
+            {positions.map((position, index) => {
+              const photo = photos[index];
+
+              return (
+                <div
+                  key={index}
+                  className="absolute overflow-hidden border  border-gray-400 bg-gray-50"
+                  style={{
+                    ...position,
+                    width: "19.67%",
+                    height: "19.67%",
+                  }}
+                >
+                  {photo ? (
+                    <img
+                      src={photo.preview}
+                      alt={`Print photo ${index + 1}`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full flex-col items-center justify-center gap-1">
+                      <ImagePlus
+                        size={17}
+                        className="text-gray-300"
+                      />
+
+                      <span className="text-[9px] text-gray-400">
+                        Photo {index + 1}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+          {/* First Katha Card */}
+<div
+  className="absolute overflow-hidden border border-dashed border-gray-400 bg-gray-50 p-2"
+  style={{
+    left: "5%",
+    top: "47%",
+    width: "90%",
+    height: "25%",
+  }}
+>
+  <Image
+    src="/images/Katha1.png"
+    alt="Katha Brand Card"
+    width={1200}
+    height={600}
+    className="h-full w-full object-fill"
+  />
+</div>
+
+{/* Second Katha Card */}
+<div
+  className="absolute overflow-hidden border border-dashed border-gray-400 bg-gray-50 p-2"
+  style={{
+    left: "7%",
+    top: "73%",
+    width: "85%",
+    height: "25%",
+  }}
+>
+  <Image
+    src="/images/Katha2.png"
+    alt="Katha Activation Card Back"
+    width={1200}
+    height={600}
+    className="h-full w-full object-fill"
+  />
+</div>
+
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-4 text-xs text-gray-500">
+            <span className="flex items-center gap-1.5">
+              <Scissors size={14} />
+              Dashed lines indicate cutting boundaries
+            </span>
+          </div>
+
+          <div className="mt-4 grid w-full max-w-[360px] grid-cols-2 gap-3">
+            <div className="rounded-lg border border-gray-200 bg-white p-3">
+              <p className="text-xs text-gray-500">Sheet size</p>
+              <p className="mt-1 text-sm font-semibold text-gray-900">
+                1200 × 1800 px
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 bg-white p-3">
+              <p className="text-xs text-gray-500">Print resolution</p>
+              <p className="mt-1 text-sm font-semibold text-gray-900">
+                300 DPI
+              </p>
+            </div>
+          </div>
+
+          {/* Download Button */}
+          <div className="mt-6 w-full max-w-[360px]">
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={selectedCount !== 4 || isGenerating}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-gray-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300"
+            >
+              {isGenerating ? (
+                <>
+                  <Loader2 size={18} className="animate-spin" />
+                  Generating JPEG...
+                </>
+              ) : (
+                <>
+                  <Download size={18} />
+                  Download Print Sheet
+                </>
+              )}
+            </button>
+
+            {downloadError && (
+              <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
+                {downloadError}
+              </p>
+            )}
+
+            <p className="mt-2 text-center text-xs text-gray-400">
+              Download your print-ready JPEG file.
+            </p>
+          </div>
+
+        </div>
+
+        <p className="mt-3 text-xs text-gray-400">
+          The downloaded file currently contains a placeholder QR area and
+          activation code. Final cutting dimensions and layout will need
+          testing with your photo lab before customer production.
+        </p>
+      </div>
+
+    </div>
+  );
+}
