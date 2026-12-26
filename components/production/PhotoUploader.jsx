@@ -178,18 +178,24 @@ async function handleDownload() {
     }
 
     // 4. Download generated JPEG
-    const blob = await response.blob();
-    const downloadUrl = URL.createObjectURL(blob);
+    // 4. Download generated JPEG
+const blob = await response.blob();
 
-    const link = document.createElement("a");
-    link.href = downloadUrl;
-    link.download = "production-sheet.jpg";
+const downloadUrl = URL.createObjectURL(blob);
 
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+const link = document.createElement("a");
+link.href = downloadUrl;
+link.download = "Katha-Production-Sheet.jpg";
+link.style.display = "none";
 
-    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+document.body.appendChild(link);
+link.click();
+link.remove();
+
+// Keep the URL alive a little longer for mobile browsers.
+setTimeout(() => {
+  URL.revokeObjectURL(downloadUrl);
+}, 30000);
 
   } catch (err) {
     console.error(err);
