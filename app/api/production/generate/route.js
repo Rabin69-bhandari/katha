@@ -1,4 +1,4 @@
-import { Geist, Geist_Mono } from "next/font/google";
+import * as fontkit from "fontkit";
 import sharp from "sharp";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -21,6 +21,8 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const ACCEPTED_FORMATS = ["jpeg", "png", "webp"];
 
 const px = (value) => Math.round(value * SCALE);
+
+
 
 // Generate a random 7-character activation code.
 function generateActivationCode() {
@@ -79,6 +81,61 @@ const KATHA2_RECTANGLE = {
   width: px(50),
   height: px(12),
 };
+
+async function createActivationCodeSvg(code, rectangle) {
+  const fontPath = path.join(
+    process.cwd(),
+    "public",
+    "fonts",
+    "ARIALBD.TTF"
+  );
+
+  const fontBuffer = await readFile(fontPath);
+  const font = fontkit.create(fontBuffer);
+
+  const fontSize = px(8);
+  const letterSpacing = px(0.5);
+
+  const run = font.layout(code);
+  const scale = fontSize / font.unitsPerEm;
+
+  const totalWidth =
+    run.positions.reduce((sum, position) => sum + position.xAdvance, 0) *
+      scale +
+    (code.length - 1) * letterSpacing;
+
+  const startX = rectangle.x + (rectangle.width - totalWidth) / 2;
+
+  const baselineY =
+    rectangle.y +
+    rectangle.height / 2 +
+    ((font.ascent + font.descent) / 2) * scale;
+
+  let currentX = startX;
+
+  const paths = run.glyphs.map((glyph, index) => {
+    const position = run.positions[index];
+
+    const svgPath = glyph.path.toSVG();
+
+    const result = `
+      <path
+        d="${svgPath}"
+        transform="translate(
+          ${currentX + position.xOffset * scale}
+          ${baselineY - position.yOffset * scale}
+        ) scale(${scale} ${-scale})"
+        fill="#ffffff"
+      />
+    `;
+
+    currentX += position.xAdvance * scale + letterSpacing;
+
+    return result;
+  });
+
+  return `<g>${paths.join("")}</g>`;
+}
 
 export async function POST(request) {
   let jobId = null;
@@ -315,6 +372,11 @@ export async function POST(request) {
     // 9. DRAW ACTIVATION CODE AND BORDERS
     // =========================================
 
+    const activationCodeSvg = await createActivationCodeSvg(
+  activationCode,
+  KATHA2_RECTANGLE
+);
+
     const borderSvg = `
       <svg
         width="${SHEET_WIDTH}"
@@ -349,19 +411,7 @@ export async function POST(request) {
           stroke-width="${px(1)}"
         />
 
-        <text
-          x="${KATHA2_RECTANGLE.x + KATHA2_RECTANGLE.width / 2}"
-          y="${KATHA2_RECTANGLE.y + KATHA2_RECTANGLE.height / 2}"
-          font-size="${px(8)}"
-          font-family="${Geist}"
-          font-weight="bold"
-          fill="#ffffff"
-          text-anchor="middle"
-          dominant-baseline="middle"
-          letter-spacing="${px(0.5)}"
-        >
-          ${activationCode}
-        </text>
+        ${activationCodeSvg}
 
       </svg>
     `;
