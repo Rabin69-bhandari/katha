@@ -247,6 +247,7 @@ export async function POST(request) {
 
     const activationCode = generateActivationCode();
 
+
     // =========================================
     // 7. PROCESS CUSTOMER PHOTOS WITH SHARP
     // =========================================
@@ -352,7 +353,7 @@ export async function POST(request) {
           x="${KATHA2_RECTANGLE.x + KATHA2_RECTANGLE.width / 2}"
           y="${KATHA2_RECTANGLE.y + KATHA2_RECTANGLE.height / 2}"
           font-size="${px(8)}"
-          font-family="Arial"
+          font-family="Geist"
           font-weight="bold"
           fill="#ffffff"
           text-anchor="middle"

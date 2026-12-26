@@ -183,7 +183,7 @@ async function handleDownload() {
 
     const link = document.createElement("a");
     link.href = downloadUrl;
-    link.download = "production-sheet.jpg";
+    link.download = "Katha.jpg";
 
     document.body.appendChild(link);
     link.click();
