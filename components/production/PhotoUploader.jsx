@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState, useEffect, useRef } from "react";
@@ -7,10 +8,11 @@ import {
   X,
   CheckCircle2,
   Printer,
-  QrCode,
   Scissors,
   Download,
   Loader2,
+  Sun,
+  RotateCcw,
 } from "lucide-react";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -21,6 +23,8 @@ const ACCEPTED_TYPES = [
   "image/webp",
 ];
 
+const DEFAULT_BRIGHTNESS = 1;
+
 const positions = [
   { left: "10%", top: "3%" },
   { left: "40%", top: "3%" },
@@ -29,7 +33,17 @@ const positions = [
 ];
 
 export default function PhotoUploader() {
-  const [photos, setPhotos] = useState([null, null, null, null]);
+  const [photos, setPhotos] = useState([
+    null,
+    null,
+    null,
+    null,
+  ]);
+
+  const [brightness, setBrightness] = useState(
+    DEFAULT_BRIGHTNESS
+  );
+
   const [error, setError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [downloadError, setDownloadError] = useState("");
@@ -39,7 +53,7 @@ export default function PhotoUploader() {
 
   const selectedCount = photos.filter(Boolean).length;
 
-  // Clean up preview URLs when the component unmounts.
+  // Clean up preview URLs when component unmounts.
   useEffect(() => {
     return () => {
       photosRef.current.forEach((photo) => {
@@ -98,115 +112,142 @@ export default function PhotoUploader() {
     setDownloadError("");
   }
 
-  
-async function handleDownload() {
-  setError("");
-  setDownloadError("");
-
-  if (selectedCount !== 4) {
-    setError("Please upload all four photos before downloading.");
-    return;
+  function resetBrightness() {
+    setBrightness(DEFAULT_BRIGHTNESS);
   }
 
-  try {
-    setIsGenerating(true);
+  async function handleDownload() {
+    setError("");
+    setDownloadError("");
 
-    // 1. Ask backend to prepare four secure uploads
-    const prepareResponse = await fetch("/api/production/upload", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        contentTypes: photos.map((photo) => photo.file.type),
-      }),
-    });
-
-    const prepareResult = await prepareResponse.json();
-
-    if (!prepareResponse.ok) {
-      throw new Error(
-        prepareResult.error || "Unable to prepare photo uploads."
+    if (selectedCount !== 4) {
+      setError(
+        "Please upload all four photos before downloading."
       );
+      return;
     }
 
-    // 2. Upload original photos directly to Supabase Storage
-    const { createClient } = await import("@/lib/supabase/client");
-    const supabase = createClient();
+    try {
+      setIsGenerating(true);
 
-    const photoPaths = [];
+      // 1. Prepare secure uploads
+      const prepareResponse = await fetch(
+        "/api/production/upload",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            contentTypes: photos.map(
+              (photo) => photo.file.type
+            ),
+          }),
+        }
+      );
 
-    for (let index = 0; index < 4; index++) {
-      const photo = photos[index];
-      const upload = prepareResult.uploads[index];
+      const prepareResult = await prepareResponse.json();
 
-      const { data, error } = await supabase.storage
-        .from("katha-production")
-        .uploadToSignedUrl(
-          upload.path,
-          upload.token,
-          photo.file
-        );
-
-      if (error) {
+      if (!prepareResponse.ok) {
         throw new Error(
-          `Photo ${index + 1} upload failed: ${error.message}`
+          prepareResult.error ||
+            "Unable to prepare photo uploads."
         );
       }
 
-      photoPaths.push(data.path);
-    }
-
-    // 3. Generate print sheet using uploaded photo paths
-    const response = await fetch("/api/production/generate", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        jobId: prepareResult.jobId,
-        photoPaths,
-      }),
-    });
-
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-
-      throw new Error(
-        result.error || "Failed to generate print sheet."
+      // 2. Upload original photos to Supabase
+      const { createClient } = await import(
+        "@/lib/supabase/client"
       );
+
+      const supabase = createClient();
+
+      const photoPaths = [];
+
+      for (let index = 0; index < 4; index++) {
+        const photo = photos[index];
+        const upload = prepareResult.uploads[index];
+
+        const { data, error } = await supabase.storage
+          .from("katha-production")
+          .uploadToSignedUrl(
+            upload.path,
+            upload.token,
+            photo.file
+          );
+
+        if (error) {
+          throw new Error(
+            `Photo ${index + 1} upload failed: ${error.message}`
+          );
+        }
+
+        photoPaths.push(data.path);
+      }
+
+      // 3. Generate print sheet with brightness value
+      const response = await fetch(
+        "/api/production/generate",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            jobId: prepareResult.jobId,
+            photoPaths,
+            brightness,
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        const result = await response
+          .json()
+          .catch(() => ({}));
+
+        throw new Error(
+          result.error ||
+            "Failed to generate print sheet."
+        );
+      }
+
+      // 4. Download generated JPEG
+      const blob = await response.blob();
+
+      const downloadUrl = URL.createObjectURL(blob);
+
+      const link = document.createElement("a");
+
+      link.href = downloadUrl;
+      link.download = "Katha.jpg";
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      setTimeout(
+        () => URL.revokeObjectURL(downloadUrl),
+        1000
+      );
+
+    } catch (err) {
+      console.error(err);
+
+      setDownloadError(
+        err.message ||
+          "Something went wrong while generating the JPEG."
+      );
+    } finally {
+      setIsGenerating(false);
     }
-
-    // 4. Download generated JPEG
-    const blob = await response.blob();
-    const downloadUrl = URL.createObjectURL(blob);
-
-    const link = document.createElement("a");
-    link.href = downloadUrl;
-    link.download = "Katha.jpg";
-
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-
-  } catch (err) {
-    console.error(err);
-
-    setDownloadError(
-      err.message || "Something went wrong while generating the JPEG."
-    );
-  } finally {
-    setIsGenerating(false);
   }
-}
-
 
   return (
     <div className="space-y-8">
 
-      {/* Photo Upload */}
+      {/* PHOTO UPLOAD */}
+
       <div className="space-y-5">
 
         <div className="flex items-center justify-between">
@@ -243,10 +284,16 @@ async function handleDownload() {
                       src={photo.preview}
                       alt={`Customer photo ${index + 1}`}
                       className="h-full w-full object-contain"
+                      style={{
+                        filter: `brightness(${brightness})`,
+                      }}
                     />
                   ) : (
                     <div className="flex flex-col items-center gap-3 p-3 text-center">
-                      <ImagePlus size={30} className="text-gray-400" />
+                      <ImagePlus
+                        size={30}
+                        className="text-gray-400"
+                      />
 
                       <div>
                         <p className="text-sm font-medium text-gray-700">
@@ -267,7 +314,11 @@ async function handleDownload() {
                   accept="image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={(event) => {
-                    handlePhotoChange(index, event.target.files?.[0]);
+                    handlePhotoChange(
+                      index,
+                      event.target.files?.[0]
+                    );
+
                     event.target.value = "";
                   }}
                 />
@@ -332,10 +383,86 @@ async function handleDownload() {
         </div>
       </div>
 
-      {/* 4R Sheet Preview */}
+
+      {/* BRIGHTNESS CONTROLLER */}
+
+      <div className="rounded-xl border border-gray-200 bg-white p-5 space-y-5">
+
+        <div className="flex items-center justify-between">
+
+          <div className="flex items-center gap-3">
+            <div className="rounded-lg bg-amber-50 p-2.5">
+              <Sun size={21} className="text-amber-500" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-semibold text-gray-900">
+                Photo Brightness
+              </h3>
+
+              <p className="text-xs text-gray-500">
+                Adjust all four customer photos.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={resetBrightness}
+            disabled={brightness === DEFAULT_BRIGHTNESS}
+            className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-xs font-medium text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw size={13} />
+            Reset
+          </button>
+
+        </div>
+
+        <div className="flex items-center justify-between">
+          <span className="text-sm text-gray-500">
+            Brightness level
+          </span>
+
+          <span className="rounded-lg bg-amber-50 px-3 py-1.5 text-sm font-bold text-amber-700">
+            {Math.round(brightness * 100)}%
+          </span>
+        </div>
+
+        <input
+          type="range"
+          min="0.8"
+          max="1.3"
+          step="0.01"
+          value={brightness}
+          onChange={(event) =>
+            setBrightness(Number(event.target.value))
+          }
+          className="h-2 w-full cursor-pointer accent-amber-500"
+        />
+
+        <div className="flex justify-between text-xs text-gray-400">
+          <span>80% · Darker</span>
+          <span>100% · Original</span>
+          <span>130% · Brighter</span>
+        </div>
+
+        <div className="rounded-lg bg-gray-50 p-3">
+          <p className="text-xs text-gray-600">
+            <strong>Live preview enabled.</strong> Changes are
+            visible on all uploaded photos and will be applied
+            by the backend during production.
+          </p>
+        </div>
+
+      </div>
+
+
+      {/* 4R SHEET PREVIEW */}
+
       <div className="border-t border-gray-200 pt-7">
 
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+
           <div>
             <h2 className="text-lg font-semibold text-gray-900">
               Print Sheet Preview
@@ -350,11 +477,13 @@ async function handleDownload() {
             <Printer size={17} />
             4R · 4 × 6 inches
           </div>
+
         </div>
 
         <div className="mt-6 flex flex-col items-center rounded-xl bg-gray-50 p-5">
 
-          {/* Sheet Preview */}
+          {/* SHEET PREVIEW */}
+
           <div
             className="relative w-full max-w-[360px] overflow-hidden border border-gray-300 bg-white shadow-md"
             style={{ aspectRatio: "2 / 3" }}
@@ -366,7 +495,7 @@ async function handleDownload() {
               return (
                 <div
                   key={index}
-                  className="absolute overflow-hidden border  border-gray-400 bg-gray-50"
+                  className="absolute overflow-hidden border border-gray-400 bg-gray-50"
                   style={{
                     ...position,
                     width: "19.67%",
@@ -378,6 +507,9 @@ async function handleDownload() {
                       src={photo.preview}
                       alt={`Print photo ${index + 1}`}
                       className="h-full w-full object-cover"
+                      style={{
+                        filter: `brightness(${brightness})`,
+                      }}
                     />
                   ) : (
                     <div className="flex h-full flex-col items-center justify-center gap-1">
@@ -395,43 +527,45 @@ async function handleDownload() {
               );
             })}
 
-          {/* First Katha Card */}
-<div
-  className="absolute overflow-hidden border border-dashed border-gray-400 bg-gray-50 p-2"
-  style={{
-    left: "5%",
-    top: "47%",
-    width: "90%",
-    height: "25%",
-  }}
->
-  <Image
-    src="/images/Katha1.png"
-    alt="Katha Brand Card"
-    width={1200}
-    height={600}
-    className="h-full w-full object-fill"
-  />
-</div>
+            {/* FIRST KATHA CARD */}
 
-{/* Second Katha Card */}
-<div
-  className="absolute overflow-hidden border border-dashed border-gray-400 bg-gray-50 p-2"
-  style={{
-    left: "7%",
-    top: "73%",
-    width: "85%",
-    height: "25%",
-  }}
->
-  <Image
-    src="/images/Katha2.png"
-    alt="Katha Activation Card Back"
-    width={1200}
-    height={600}
-    className="h-full w-full object-fill"
-  />
-</div>
+            <div
+              className="absolute overflow-hidden border border-dashed border-gray-400 bg-gray-50 p-2"
+              style={{
+                left: "5%",
+                top: "47%",
+                width: "90%",
+                height: "25%",
+              }}
+            >
+              <Image
+                src="/images/Katha1.png"
+                alt="Katha Brand Card"
+                width={1200}
+                height={600}
+                className="h-full w-full object-fill"
+              />
+            </div>
+
+            {/* SECOND KATHA CARD */}
+
+            <div
+              className="absolute overflow-hidden border border-dashed border-gray-400 bg-gray-50 p-2"
+              style={{
+                left: "7%",
+                top: "73%",
+                width: "85%",
+                height: "25%",
+              }}
+            >
+              <Image
+                src="/images/Katha2.png"
+                alt="Katha Activation Card Back"
+                width={1200}
+                height={600}
+                className="h-full w-full object-fill"
+              />
+            </div>
 
           </div>
 
@@ -443,23 +577,34 @@ async function handleDownload() {
           </div>
 
           <div className="mt-4 grid w-full max-w-[360px] grid-cols-2 gap-3">
+
             <div className="rounded-lg border border-gray-200 bg-white p-3">
-              <p className="text-xs text-gray-500">Sheet size</p>
+              <p className="text-xs text-gray-500">
+                Sheet size
+              </p>
+
               <p className="mt-1 text-sm font-semibold text-gray-900">
                 1200 × 1800 px
               </p>
             </div>
 
             <div className="rounded-lg border border-gray-200 bg-white p-3">
-              <p className="text-xs text-gray-500">Print resolution</p>
+              <p className="text-xs text-gray-500">
+                Print resolution
+              </p>
+
               <p className="mt-1 text-sm font-semibold text-gray-900">
                 300 DPI
               </p>
             </div>
+
           </div>
 
-          {/* Download Button */}
+
+          {/* DOWNLOAD BUTTON */}
+
           <div className="mt-6 w-full max-w-[360px]">
+
             <button
               type="button"
               onClick={handleDownload}
@@ -488,15 +633,17 @@ async function handleDownload() {
             <p className="mt-2 text-center text-xs text-gray-400">
               Download your print-ready JPEG file.
             </p>
+
           </div>
 
         </div>
 
         <p className="mt-3 text-xs text-gray-400">
-          The downloaded file currently contains a placeholder QR area and
-          activation code. Final cutting dimensions and layout will need
-          testing with your photo lab before customer production.
+          The downloaded file contains your customer photos,
+          Katha cards and activation code. Test final cutting
+          dimensions with your photo lab.
         </p>
+
       </div>
 
     </div>
